@@ -2,6 +2,7 @@ import { parsePublicKey, verifyEnvelope } from '../protocol/envelope.js';
 import { digest } from '../protocol/canonical.js';
 import {
   fields, identifier, integer, finite, timestamp, list, text, lookup, clone, requireCondition,
+  uniqueIdentifiers,
 } from '../protocol/validation.js';
 
 function normalizedMetric(input) {
@@ -97,9 +98,55 @@ export class TrustRegistry {
       registeredAt: now,
       revokedAt: null,
       revokedReason: null,
+      review: null,
+      reviewReadiness: null,
     };
     this.state.devices[id] = device;
     return this.safeDevice(device);
+  }
+
+  beginReview(input, now) {
+    fields(input, ['id', 'reviewers'], ['dueAt']);
+    const device = lookup(this.state.devices, identifier(input.id, 'device'), 'device');
+    const reviewers = uniqueIdentifiers(input.reviewers, 'reviewers', 1, 100).sort();
+    requireCondition(!device.revokedAt, 'CONFLICT', 'device is revoked');
+    requireCondition(device.review === null, 'CONFLICT', 'device review already registered');
+    const review = { reviewers };
+    if (input.dueAt !== undefined) {
+      timestamp(input.dueAt, 'dueAt');
+      requireCondition(input.dueAt >= now, 'INVALID_INPUT', 'review dueAt must not be in the past');
+      review.dueAt = input.dueAt;
+      review.openedAt = now;
+    } else {
+      review.openedAt = now;
+    }
+    device.review = review;
+    device.reviewReadiness = {
+      status: 'awaiting-review',
+      dueAt: review.dueAt ?? null,
+      lastDecision: null,
+      decidedCount: 0,
+      pendingCount: 0,
+      approvedCount: 0,
+      rejectedCount: 0,
+      previewedCount: 0,
+      updatedAt: now,
+    };
+    return this.reviewView(device);
+  }
+
+  reviewView(device) {
+    return {
+      device: device.id,
+      site: device.site,
+      review: device.review === null ? null : clone(device.review),
+      readiness: device.reviewReadiness && clone(device.reviewReadiness),
+    };
+  }
+
+  reviewState(deviceId) {
+    const device = lookup(this.state.devices, identifier(deviceId, 'device'), 'device');
+    return this.reviewView(device);
   }
 
   safeDevice(device) {

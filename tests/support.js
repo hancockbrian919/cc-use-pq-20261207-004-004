@@ -86,8 +86,8 @@ export function subscribe(ledger, id, sites) {
   return ledger.registerSubscription({ id, label: 'Client ' + id, sites });
 }
 
-export function lease(ledger, id, maximum = 100, ttlMs = 1000) {
-  return ledger.lease({ id, maximum, ttlMs });
+export function lease(ledger, id, maximum = 100, ttlMs = 1000, extra = {}) {
+  return ledger.lease({ id, maximum, ttlMs, ...extra });
 }
 
 export function ack(ledger, id, delivery) {

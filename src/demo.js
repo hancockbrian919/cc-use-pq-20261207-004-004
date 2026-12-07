@@ -54,19 +54,43 @@ function demonstrate(path) {
   const ledger = new TelemetryLedger(path, { clock: () => now });
   const east = configure(ledger, now, 'east', 'east-sensor');
   const west = configure(ledger, now, 'west', 'west-sensor');
-  ledger.registerSubscription({ id: 'forecast', label: 'Forecast service', sites: ['east', 'west'] });
+  ledger.registerSubscription({ id: 'forecast', label: 'Forecast service', sites: ['east', 'west'], mode: 'forecast' });
+  ledger.registerSubscription({ id: 'maintenance', label: 'Field maintenance', sites: ['east', 'west'], mode: 'maintenance' });
+  ledger.beginReview({
+    id: 'east-sensor',
+    reviewers: ['safety-reviewer'],
+    dueAt: now + 60_000,
+  });
 
   const delayed = ledger.ingest(sample('east-sensor', 'east', 2, now - 1000, east));
   assert.equal(delayed.status, 'pending');
   assert.equal(ledger.lease({ id: 'forecast', maximum: 10, ttlMs: 500 }).status, 'empty');
 
+  const preview = ledger.lease({ id: 'maintenance', maximum: 10, ttlMs: 500, kind: 'preview' });
+  assert.equal(preview.kind, 'preview');
+  assert.deepEqual(preview.payload.map((item) => item.sequence), [2]);
+  assert.ok(preview.payload.every((item) => item.preview && !item.formal));
+  const previewReceipt = ledger.ack({ id: 'maintenance', leaseId: preview.id, manifest: preview.manifest });
+  assert.equal(previewReceipt.kind, 'preview');
+  assert.equal(previewReceipt.previewCursor, preview.through);
+  assert.equal(ledger.subscription('forecast').cursor, 0);
+
   const westAccepted = ledger.ingest(sample('west-sensor', 'west', 1, now - 2000, west));
   assert.equal(westAccepted.status, 'released');
   const earlier = sample('east-sensor', 'east', 1, now - 2000, east);
   const recovered = ledger.ingest(earlier);
-  assert.deepEqual(recovered.released.map((record) => record.sequence), [1, 2]);
+  assert.equal(recovered.status, 'pending');
   const replay = ledger.ingest(earlier);
   assert.equal(replay.outcome, 'duplicate');
+
+  const eastApproval = ledger.review({
+    device: 'east-sensor',
+    reviewer: 'safety-reviewer',
+    records: [recovered.recordId, delayed.recordId],
+    decision: 'approved',
+    basis: 'Compared with the calibrated reference gauge',
+  });
+  assert.deepEqual(eastApproval.released.map((record) => record.sequence), [1, 2]);
 
   const firstLease = ledger.lease({ id: 'forecast', maximum: 10, ttlMs: 500 });
   assert.deepEqual(firstLease.payload.map((item) => item.site), ['west', 'east', 'east']);
@@ -82,14 +106,22 @@ function demonstrate(path) {
   const receipt = restarted.ack({ id: 'forecast', leaseId: lease.id, manifest: lease.manifest });
   assert.equal(receipt.received, 2);
   assert.equal(restarted.backlog('forecast').total, 0);
+  assert.equal(restarted.subscription('maintenance').previewCursor, previewReceipt.previewCursor);
+  assert.equal(restarted.subscription('forecast').cursor, 3);
 
   return {
     delayed,
-    releasedAfterGap: recovered.released,
+    preview: preview.payload.map(({ device, sequence, preview, formal }) => ({ device, sequence, preview, formal })),
+    previewReceipt,
+    releasedAfterGap: eastApproval.released,
     duplicate: replay.outcome,
     invalidatedLeases: changed.affectedSubscriptions,
     delivered: lease.payload.map(({ device, sequence, digest }) => ({ device, sequence, digest })),
     receipt,
+    entitlement: {
+      forecast: restarted.entitlement('forecast'),
+      maintenance: restarted.entitlement('maintenance'),
+    },
     state: restarted.status(),
   };
 }

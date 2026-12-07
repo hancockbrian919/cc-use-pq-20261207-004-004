@@ -38,6 +38,14 @@ export class TelemetryLedger {
     return this.change('register-device', input, ({ registry }, now) => registry.registerDevice(input, now));
   }
 
+  beginReview(input) {
+    return this.change('begin-review', input, ({ registry }, now) => registry.beginReview(input, now));
+  }
+
+  review(input) {
+    return this.change('review', input, ({ inbox }, now) => inbox.review(input, now));
+  }
+
   revokeDevice(input) {
     return this.change('revoke-device', input, ({ registry }, now) => ({
       device: registry.revokeDevice(input, now),
@@ -117,6 +125,26 @@ export class TelemetryLedger {
     return this.query(({ inbox }) => inbox.quarantine(id));
   }
 
+  reviewState(device) {
+    return this.query(({ inbox }) => inbox.reviewState(device));
+  }
+
+  decisions(query = {}) {
+    fields(query, [], ['device', 'after', 'limit']);
+    const after = query.after ?? 0;
+    const limit = query.limit ?? 100;
+    integer(after, 'after');
+    integer(limit, 'limit', 1, 1000);
+    if (query.device !== undefined) {
+      identifier(query.device, 'device');
+    }
+    return this.query(({ state }) => state.decisions
+      .filter((decision) => decision.id > after
+        && (query.device === undefined || decision.device === query.device))
+      .slice(0, limit)
+      .map(clone));
+  }
+
   subscriptions() {
     return this.query(({ subscriptions }) => subscriptions.list());
   }
@@ -133,6 +161,10 @@ export class TelemetryLedger {
     return this.query(({ subscriptions }) => subscriptions.backlog(id));
   }
 
+  entitlement(id) {
+    return this.query(({ subscriptions }) => subscriptions.entitlement(id));
+  }
+
   status() {
     return this.query(({ inbox, registry, subscriptions, state }) => ({
       receiving: inbox.status(),
@@ -141,12 +173,22 @@ export class TelemetryLedger {
         active: site.active,
         revision: site.revision,
       })),
+      devices: registry.listDevices()
+        .filter((device) => device.review !== null)
+        .map((device) => ({
+          id: device.id,
+          review: device.review,
+          readiness: device.reviewReadiness,
+        })),
       subscriptions: subscriptions.list().map((subscription) => ({
         id: subscription.id,
+        mode: subscription.mode,
         active: subscription.active,
         revision: subscription.revision,
         cursor: subscription.cursor,
+        previewCursor: subscription.previewCursor,
         activeLease: subscription.activeLease,
+        activePreviewLease: subscription.activePreviewLease,
       })),
       audit: {
         count: state.audit.length,
